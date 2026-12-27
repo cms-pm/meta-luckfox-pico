@@ -1,0 +1,20 @@
+From: meta-luckfox-pico
+Subject: [PATCH] configs: evb_rv1106: take the boot command from board-bootcmd.h
+
+The 2017.09 tree defines CONFIG_BOOTCOMMAND in this header (Android/FIT boot), not in Kconfig. The recipe
+writes include/configs/board-bootcmd.h with the board's boot command (and the environment's location).
+
+Upstream-Status: Inappropriate [board configuration]
+
+---
+--- a/include/configs/evb_rv1106.h
++++ b/include/configs/evb_rv1106.h
+@@ -36,5 +36,8 @@
+ #define CONFIG_BOOTCOMMAND RKIMG_BOOTCOMMAND
+ #endif
+ 
++/* The board's boot command, written by the recipe (u-boot-rockchip-rv1106_git.bb). */
++#include <configs/board-bootcmd.h>
++
+ #endif /* !CONFIG_SPL_BUILD */
+ #endif /* __EVB_RV1106_H */

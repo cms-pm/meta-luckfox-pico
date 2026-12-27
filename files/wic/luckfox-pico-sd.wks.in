@@ -1,0 +1,11 @@
+# The Luckfox Pico Pro Max's TF-card layout, on GPT. Offsets from the Luckfox SDK: idblock (DDR init + SPL) at LBA 64,
+# U-Boot (FIT with OP-TEE) after it; SPL finds U-Boot by its GPT name "uboot", or at its raw fallback sector 0x440.
+# The U-Boot environment is two 32 KiB copies in uboot_env (rv1106-board.cfg's ENV_OFFSET 0x488000 = 9280s). U-Boot
+# boots /boot/zImage and the device tree from partition 5, "rootfs" (u-boot-rockchip-rv1106's RV1106_ROOT_PART_NUM).
+part idblock   --offset 64s    --fixed-size 512K  --fstype=none --part-name idblock   --source rawcopy --sourceparams="file=idblock.img"
+part uboot     --offset 1088s  --fixed-size 4096K --fstype=none --part-name uboot     --source rawcopy --sourceparams="file=uboot.img"
+part uboot_env --offset 9280s  --fixed-size 64K   --fstype=none --part-name uboot_env
+part reserved  --offset 9408s  --fixed-size 1M    --fstype=none --part-name reserved
+part /         --offset 16384s --source rootfs --fstype=ext4 --part-name rootfs --active --part-type ${ROOT_DPS} --extra-space 64M
+
+bootloader --ptable gpt

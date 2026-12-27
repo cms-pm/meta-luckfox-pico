@@ -1,0 +1,6 @@
+kws-vt2.rknn, kws-vt2.ref: a DS-CNN keyword model (12 classes: silence, unknown, yes, no, up, down, left, right, on,
+off, stop, go) trained on the Speech Commands dataset v0.02 (Pete Warden, Google, 2018;
+https://arxiv.org/abs/1804.03209), licensed CC BY 4.0. The model is a derived work, also offered under CC BY 4.0.
+Trained volume-tolerant (input gain -55..+6 dB); INT8 conversion with rknn-toolkit2 2.5.0 for rv1106; kws-vt2.ref is
+the same network in float with batch norms folded. window.f32 and melfb.f32 are the front end's Hann window and mel
+filterbank.

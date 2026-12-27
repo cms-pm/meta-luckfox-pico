@@ -1,0 +1,58 @@
+From: meta-luckfox-pico <meta-luckfox-pico@localhost>
+Subject: [PATCH] rknpu: build for 32-bit ARM (RV1106)
+
+- %zu with an unsigned long argument fails -Werror=format on 32-bit: cast to size_t.
+- dcache_clean_poc/dcache_inval_poc exist only on arm64. They serve the NPU's on-chip SRAM and NBUF cache buffers,
+  which the RV1106 does not have (rv1106_rknpu_config: nbuf_size = 0, cache_sgt_init = NULL), so these paths do not
+  run there. On 32-bit ARM the calls are compiled out.
+
+Upstream-Status: Inappropriate [Rockchip's rknpu is arm64-first; the RV1106 is 32-bit ARM]
+
+---
+--- a/drivers/rknpu/rknpu_gem.c	2026-12-18 01:30:51.431039824 -0800
++++ b/drivers/rknpu/rknpu_gem.c	2026-12-18 01:30:51.476037792 -0800
+@@ -70,7 +70,7 @@
+ 	if (ret == 0) {
+ 		ret = -EFAULT;
+ 		LOG_DEV_ERROR(drm->dev, "%s: dma map %zu fail\n", __func__,
+-			      rknpu_obj->size);
++			      (size_t)rknpu_obj->size);
+ 		goto free_sgt;
+ 	}
+ 	iommu_flush_iotlb_all(iommu_get_domain_for_dev(drm->dev));
+@@ -1578,7 +1578,7 @@
+ #if KERNEL_VERSION(6, 1, 0) > LINUX_VERSION_CODE
+ 			__dma_map_area(cache_start, cache_length,
+ 				       DMA_TO_DEVICE);
+-#else
++#elif defined(CONFIG_ARM64)
+ 			dcache_clean_poc((unsigned long)cache_start,
+ 					 (unsigned long)cache_start +
+ 						 cache_length);
+@@ -1589,7 +1589,7 @@
+ #if KERNEL_VERSION(6, 1, 0) > LINUX_VERSION_CODE
+ 			__dma_unmap_area(cache_start, cache_length,
+ 					 DMA_FROM_DEVICE);
+-#else
++#elif defined(CONFIG_ARM64)
+ 			dcache_inval_poc((unsigned long)cache_start,
+ 					 (unsigned long)cache_start +
+ 						 cache_length);
+@@ -1651,7 +1651,7 @@
+ #if KERNEL_VERSION(6, 1, 0) > LINUX_VERSION_CODE
+ 			__dma_map_area(cache_start, cache_length,
+ 				       DMA_TO_DEVICE);
+-#else
++#elif defined(CONFIG_ARM64)
+ 			dcache_clean_poc((unsigned long)cache_start,
+ 					 (unsigned long)cache_start +
+ 						 cache_length);
+@@ -1662,7 +1662,7 @@
+ #if KERNEL_VERSION(6, 1, 0) > LINUX_VERSION_CODE
+ 			__dma_unmap_area(cache_start, cache_length,
+ 					 DMA_FROM_DEVICE);
+-#else
++#elif defined(CONFIG_ARM64)
+ 			dcache_inval_poc((unsigned long)cache_start,
+ 					 (unsigned long)cache_start +
+ 						 cache_length);

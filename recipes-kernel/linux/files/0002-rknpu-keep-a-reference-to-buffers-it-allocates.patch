@@ -1,0 +1,64 @@
+From: Chris Slothouber <chris@praqsys.net>
+Subject: [PATCH] rknpu: keep a reference to the dma-bufs it allocates
+
+A buffer allocated by RKNPU_MEM_CREATE (owner) was referenced only by the fd handed to userspace. A process that
+closes that fd before the rknpu device fd (explicitly, or at exit or SIGKILL when the buffer fd is the higher number, the normal layout) releases
+the buffer while it is still attached and vmapped by the driver: BUG_ON(dmabuf->vmapping_counter) in
+dma_buf_release, then a use after free in rknpu_release. Seen on the Luckfox Pico Pro Max (RV1106, develop-6.12,
+rknpu 0.9.8) when a service using the NPU was stopped.
+
+Take the driver's own reference right after the allocation, before the fd is installed (userspace can close it
+before the ioctl returns, and a concurrent RKNPU_MEM_DESTROY can find the object once it is on the session list),
+and drop it in rknpu_mem_destroy_ioctl and rknpu_release for allocated buffers as for imported ones.
+
+Upstream-Status: Submitted [https://github.com/rockchip-linux/kernel/pull/403]
+---
+--- a/drivers/rknpu/rknpu_mem.c
++++ b/drivers/rknpu/rknpu_mem.c
+@@ -126,9 +126,22 @@
+ 		rknpu_obj->dmabuf = dmabuf;
+ 		rknpu_obj->owner = 1;
+ 
++		/*
++		 * The driver keeps its own reference to a buffer it allocated, from
++		 * here until RKNPU_MEM_DESTROY or the session's release: the fd handed
++		 * to userspace holds the only other one, and userspace may close it
++		 * at any time, even before this ioctl returns. Without it the buffer
++		 * is released while still attached and vmapped below
++		 * (BUG_ON(dmabuf->vmapping_counter) in dma_buf_release), and
++		 * rknpu_release later works on a freed dma-buf.
++		 */
++		get_dma_buf(dmabuf);
++
+ 		fd = dma_buf_fd(dmabuf, O_CLOEXEC | O_RDWR);
+ 		if (fd < 0) {
+ 			LOG_ERROR("dmabuf fd get failed\n");
++			/* no fd took the allocation's reference: drop it too */
++			dma_buf_put(dmabuf);
+ 			ret = -EFAULT;
+ 			goto err_free_dma_buf;
+ 		}
+@@ -269,8 +282,8 @@
+ 						  DMA_BIDIRECTIONAL);
+ 		dma_buf_detach(rknpu_obj->dmabuf, rknpu_obj->attachment);
+ 
+-		if (!rknpu_obj->owner)
+-			dma_buf_put(rknpu_obj->dmabuf);
++		/* imported: the dma_buf_get reference; allocated: the driver's own */
++		dma_buf_put(rknpu_obj->dmabuf);
+ 
+ 		kfree(rknpu_obj);
+ 	}
+--- a/drivers/rknpu/rknpu_drv.c
++++ b/drivers/rknpu/rknpu_drv.c
+@@ -577,8 +577,8 @@
+ 						  DMA_BIDIRECTIONAL);
+ 		dma_buf_detach(entry->dmabuf, entry->attachment);
+ 
+-		if (!entry->owner)
+-			dma_buf_put(entry->dmabuf);
++		/* imported: the dma_buf_get reference; allocated: the driver's own */
++		dma_buf_put(entry->dmabuf);
+ 
+ 		list_del(&entry->head);
+ 		kfree(entry);

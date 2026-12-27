@@ -1,0 +1,16 @@
+#!/bin/sh
+# The NPU golden test: Rockchip's RV1106 mobilenet_v1 demo model (rknn-toolkit2 v2.5.0) must put the dog image's top
+# class among ImageNet's dogs (151..268) and the cat image's among its cats (281..285). Exit 0 and "PASS" only then.
+# The model's own output goes to stderr, the verdicts to stdout.
+D=/usr/share/rknn-smoketest
+fail=0
+check() {
+    out=$(rknn-smoketest $D/mobilenet_v1.rknn $D/$1 3 2>&1)
+    printf '%s\n' "$out" >&2
+    top=$(printf '%s\n' "$out" | sed -n 's/^top1 \([0-9]*\) .*/\1/p')
+    if [ -n "$top" ] && [ "$top" -ge $2 ] && [ "$top" -le $3 ]; then echo "$1: top1 $top in $2..$3"; else echo "$1: top1 '$top' not in $2..$3"; fail=1; fi
+}
+check dog_224x224.jpg 151 268
+check cat_224x224.jpg 281 285
+[ $fail = 0 ] && echo PASS || echo FAIL
+exit $fail

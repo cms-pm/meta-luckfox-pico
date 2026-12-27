@@ -1,0 +1,12 @@
+#!/bin/sh
+# Capture 3 s from the header mic card (I2S0 + dmic-codec, hw:0,0) and check it (luckfox-mic-check).
+# The keyword spotter holds the same device, so if its service is running, stop it for the capture and start it again.
+restart=
+if command -v systemctl >/dev/null 2>&1 && systemctl -q is-active kws-detector 2>/dev/null; then
+    echo "stopping kws-detector for the capture (it holds the mic); it restarts afterwards" >&2
+    systemctl stop kws-detector && restart=1
+fi
+arecord -q -D hw:0,0 -f S32_LE -r 16000 -c 2 -t raw -d 3 | luckfox-mic-check "$@"
+rc=$?
+[ -z "$restart" ] || systemctl start kws-detector
+exit $rc

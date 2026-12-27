@@ -1,0 +1,40 @@
+# One-command build of the layer's test image for the Luckfox Pico Pro Max, from poky's pieces and this layer only:
+#   kas build kas/luckfox-pico-max.yml
+# The image is build/tmp/deploy/images/luckfox-pico-max/luckfox-pico-image-minimal-luckfox-pico-max.rootfs.wic;
+# write it to a TF card (see the README). By building it you accept Rockchip's RKNN SDK licence for the NPU runtime
+# (LICENSE_FLAGS_ACCEPTED below; the runtime is fetched from Rockchip, never shipped by this layer).
+header:
+  version: 14
+
+machine: luckfox-pico-max
+distro: poky
+target: luckfox-pico-image-minimal
+
+repos:
+  meta-luckfox-pico:
+  bitbake:
+    url: https://git.openembedded.org/bitbake
+    branch: "2.18"
+    commit: 6e260eb6ab1631607ea414d9ff8ede1155faa5d9
+    layers:
+      .: disabled
+  openembedded-core:
+    url: https://git.openembedded.org/openembedded-core
+    branch: wrynose
+    commit: 1dc4b90903b014a610c753ce0cc65b343a17796b
+    layers:
+      meta:
+  meta-yocto:
+    url: https://git.yoctoproject.org/meta-yocto
+    branch: wrynose
+    commit: e941c69844c28fc40c4f149251f7281207525abe
+    layers:
+      meta-poky:
+
+local_conf_header:
+  luckfox-pico: |
+    LICENSE_FLAGS_ACCEPTED += "rockchip-rknn"
+    INIT_MANAGER = "systemd"
+    # Bench login for the test image: root with an empty password, on the console and over ssh. Fine on a bench, not
+    # on a network you don't control; drop this line for anything else.
+    EXTRA_IMAGE_FEATURES += "empty-root-password allow-empty-password allow-root-login"

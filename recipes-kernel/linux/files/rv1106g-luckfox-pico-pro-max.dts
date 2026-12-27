@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * The Luckfox Pico Pro Max (RV1106G3) on Rockchip's develop-6.12 rv1106.dtsi. Written from Luckfox's
+ * rv1106g-luckfox-pico-pro-max.dts (5.10) and Rockchip's rv1106-evb.dtsi; the stock camera, ST7789 display, DHT11 and
+ * spidev nodes are left out. Add-ons on the header (a display, sensors) belong in a board file that includes this one.
+ */
+/dts-v1/;
+
+#include "rv1106.dtsi"
+#include "rv1106-amp.dtsi"
+
+/ {
+	model = "Luckfox Pico Pro Max";
+	/* "rockchip,rv1106" last, as every Rockchip RV1106 board file has it: mach-rockchip's machine, rv1106_pm, rockchip-cpuinfo
+	 * (cpu_is_rv1106) and the USB2 PHY match on it. Without it the board boots as the generic DT machine. */
+	compatible = "rockchip,rv1103g-38x38-ipc-v10", "rockchip,rv1106g3", "rockchip,rv1106";
+
+	/* bootargs come from U-Boot; the stock line also had earlycon=uart8250,mmio32,0xff4c0000 */
+
+	vcc_3v3: vcc-3v3 {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_3v3";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+	};
+
+	/* 6.12's regulator-fixed refuses a range ("Fixed regulator specified with variable voltages", so cpufreq
+	 * deferred forever); Luckfox's 5.10 file gave 800..1000 mV with 900 mV at init. Fixed at 900 mV:
+	 * cpufreq keeps to the operating points that 900 mV covers. */
+	vdd_arm: vdd-arm {
+		compatible = "regulator-fixed";
+		regulator-name = "vdd_arm";
+		regulator-min-microvolt = <900000>;
+		regulator-max-microvolt = <900000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	leds: leds {
+		compatible = "gpio-leds";
+		/* The board's one user LED. Heartbeat: it beats once the kernel runs (the stock "activity" trigger is not in
+		 * this kernel's config, so the LED would only sit on). */
+		work_led: work {
+			label = "work";
+			gpios = <&gpio3 RK_PC6 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "heartbeat";
+			default-state = "off";
+		};
+	};
+
+	/* The header microphone, capture only. I2S0 is bit and frame clock master; the codec side is the generic
+	 * dmic-codec (no registers), which serves an I2S MEMS mic (SCK, WS, SD) and, as a raw bitstream for software
+	 * decimation, a PDM mic (CLK, DATA). The RV1106 has no PDM controller. Header pins: see &i2s0_8ch. */
+	mic_codec: mic-codec {
+		compatible = "dmic-codec";
+		#sound-dai-cells = <0>;
+		num-channels = <2>;
+	};
+
+	mic-sound {
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "header-mic";
+		simple-audio-card,format = "i2s";
+		simple-audio-card,mclk-fs = <256>;
+		simple-audio-card,bitclock-master = <&mic_cpu>;
+		simple-audio-card,frame-master = <&mic_cpu>;
+
+		mic_cpu: simple-audio-card,cpu {
+			sound-dai = <&i2s0_8ch>;
+		};
+		simple-audio-card,codec {
+			sound-dai = <&mic_codec>;
+		};
+	};
+};
+
+&cpu0 {
+	cpu-supply = <&vdd_arm>;
+};
+
+/* vdd_arm is fixed at 900 mV, and the dtsi's 1416, 1512 and 1608 MHz points want 925..1000 mV: their ranges start at
+ * 850 mV, so cpufreq would accept them and run the core undervolted. 1296 MHz (875 mV) is the top that 900 mV covers. */
+&cpu0_opp_table {
+	/delete-node/ opp-1416000000;
+	/delete-node/ opp-1512000000;
+	/delete-node/ opp-1608000000;
+};
+
+/* The console is the FIQ debugger on UART2 (0xff4c0000), as on the stock board. */
+&fiq_debugger {
+	rockchip,irq-mode-enable = <1>;
+	status = "okay";
+};
+
+/* Ethernet through the SoC's embedded 10/100 PHY. */
+&gmac {
+	status = "okay";
+};
+&rmii_phy {
+	bgs,increment = <0>;
+};
+
+/* The TF card. Values as Luckfox's Pro Max board file. */
+&sdmmc {
+	max-frequency = <50000000>;
+	no-mmc;
+	no-sdio;
+	bus-width = <4>;
+	cap-mmc-highspeed;
+	cap-sd-highspeed;
+	disable-wp;
+	/* The pins as Luckfox's file: neither rv1106.dtsi nor the kernel muxed them, only U-Boot had. */
+	pinctrl-names = "default";
+	pinctrl-0 = <&sdmmc0_clk &sdmmc0_cmd &sdmmc0_det &sdmmc0_bus4>;
+	non-removable;
+	status = "okay";
+};
+
+/* /dev/watchdog (DW watchdog, DW_WATCHDOG=y); the dtsi leaves it disabled. */
+&wdt {
+	status = "okay";
+};
+
+/* The NPU (rockchip,rv1106-rknpu). rknpu 0.9.8 on 6.12 asks for its IRQ by name first and only then by index;
+ * rv1106.dtsi gives no name, so every boot logged "IRQ npu_irq not found" (harmless: the index fallback worked, one
+ * interrupt per inference). Named here as the driver's rknpu_irqs table spells it. */
+&npu {
+	interrupt-names = "npu_irq";
+	status = "okay";
+};
+
+&tsadc {
+	status = "okay";
+};
+
+&rng {
+	status = "okay";
+};
+
+/* USB 2.0 device/host. */
+&u2phy {
+	status = "okay";
+};
+&u2phy_otg {
+	status = "okay";
+};
+&usbdrd {
+	status = "okay";
+};
+&usbdrd_dwc3 {
+	extcon = <&u2phy>;
+	status = "okay";
+};
+
+/* I2S0 to the header mic. Only the three pins the mic uses are muxed (rv1106-pinctrl.dtsi's i2s0_pins takes all
+ * eight, including outputs that could fight a mis-wired mic): GPIO2_A0 I2S0_SCLK (header pin 24), GPIO2_A1 I2S0_LRCK
+ * (pin 25), GPIO2_A5 I2S0_SDI0 (pin 22); header numbers from community pinouts. With no mic wired, capture reads
+ * zeros. The dtsi's `rockchip,trcm-sync-tx-only` makes capture run on the TX clocks (6.12's spelling of Luckfox 5.10's
+ * `rockchip,clk-trcm = <1>`). */
+&pinctrl {
+	i2s0-mic {
+		i2s0_mic_pins: i2s0-mic-pins {
+			rockchip,pins =
+				<2 RK_PA0 2 &pcfg_pull_none>,
+				<2 RK_PA1 2 &pcfg_pull_none>,
+				<2 RK_PA5 2 &pcfg_pull_none>;
+		};
+	};
+};
+
+&i2s0_8ch {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2s0_mic_pins>;
+	status = "okay";
+};
+
+/ {
+	/* pstore in RAM: 1 MB just below the NPU's CMA (cma: 49152 KiB at 0x0d000000; OP-TEE sits in the hole at
+	 * 0x03d00000..0x03f88000), so a panic's log survives a warm reset. */
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+		ramoops@cf00000 {
+			compatible = "ramoops";
+			reg = <0x0cf00000 0x100000>;
+			record-size = <0x20000>;
+			console-size = <0x40000>;
+			pmsg-size = <0x20000>;
+			ftrace-size = <0>;
+		};
+	};
+
+	/* The SARADC's reference, as Luckfox's board file (vcc_1v8): the ADC reads 0..1.8 V, never 3.3 V directly. */
+	vcc_1v8: vcc-1v8 {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_1v8";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+	};
+};
+
+/* The dtsi's soc-thermal zone has passive trips (75 and 85 C) but no cooling map, so nothing throttled (no cooling
+ * device registered). The CPU's cpufreq is the cooling device from the first trip up. */
+&cpu0 {
+	#cooling-cells = <2>;
+};
+&soc_thermal {
+	cooling-maps {
+		map0 {
+			trip = <&target>;
+			cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+			contribution = <1024>;
+		};
+	};
+};
+
+/* The crypto engine (rockchip,crypto-v3; CRYPTO_DEV_ROCKCHIP_V3). */
+&crypto {
+	status = "okay";
+};
+
+/* The on-board 256 MB SPI NAND, as Luckfox's board file wires it. The first 4 MB (the boot area: idblock and loaders,
+ * if a factory image is still there) is read-only to Linux; the rest is one free partition. */
+&sfc {
+	status = "okay";
+	flash@0 {
+		compatible = "spi-nand";
+		reg = <0>;
+		spi-max-frequency = <75000000>;
+		spi-rx-bus-width = <4>;
+		spi-tx-bus-width = <1>;
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+			partition@0 {
+				label = "boot-area";
+				reg = <0x0 0x400000>;
+				read-only;
+			};
+			partition@400000 {
+				label = "free";
+				reg = <0x400000 0xfc00000>;
+			};
+		};
+	};
+};
+
+&saradc {
+	vref-supply = <&vcc_1v8>;
+	status = "okay";
+};
