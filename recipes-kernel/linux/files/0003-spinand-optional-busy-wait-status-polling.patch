@@ -1,0 +1,113 @@
+From: Chris Slothouber <chris@praqsys.net>
+Subject: [PATCH] mtd: spinand: busy-wait status polling; page read timing
+
+Between a command and the chip's ready bit, spinand_wait() asks
+spi_mem_poll_status() to sleep 5 us between status reads. On the RV1106
+(one Cortex-A7) with the Rockchip SFC each sleep is a context switch or two,
+a visible share of a ~125 us page read. busy_poll (a runtime parameter, on
+by default) re-reads the status register back to back instead: 15.5 to
+16.4 MB/s at 100 MHz on the board (build 46); 0 turns it off.
+
+For measurement, the time spent waiting for page loads and reading the
+cache is summed in page_wait_ns/page_waits (and page_wait_max_ns) and
+cache_read_ns/cache_reads (module parameters; write 0 to reset).
+
+Upstream-Status: Pending [measurement aids; a real change would be a per-controller or per-chip polling choice]
+Signed-off-by: Chris Slothouber <chris@praqsys.net>
+---
+--- a/drivers/mtd/nand/spi/core.c
++++ b/drivers/mtd/nand/spi/core.c
+@@ -11,6 +11,7 @@
+ 
+ #include <linux/device.h>
+ #include <linux/jiffies.h>
++#include <linux/ktime.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/mtd/bbt_store.h>
+@@ -375,9 +376,36 @@
+ 	return spi_mem_exec_op(spinand->spimem, &op);
+ }
+ 
++/*
++ * Where a page read's time goes, for measurement: the wait for the chip to load a page into its cache (the waits
++ * that start with the read delay), and the read of the cache over the bus. Totals in ns and counts; write 0 to reset.
++ */
++static int __spinand_wait(struct spinand_device *spinand, unsigned long initial_delay_us,
++			  unsigned long poll_delay_us, u8 *s);
++static unsigned long page_wait_ns, page_wait_max_ns, page_waits, cache_read_ns, cache_reads;
++module_param(page_wait_ns, ulong, 0644);
++module_param(page_wait_max_ns, ulong, 0644);
++module_param(page_waits, ulong, 0644);
++module_param(cache_read_ns, ulong, 0644);
++module_param(cache_reads, ulong, 0644);
++
++static int __spinand_read_from_cache_op(struct spinand_device *spinand,
++					const struct nand_page_io_req *req);
++
+ static int spinand_read_from_cache_op(struct spinand_device *spinand,
+ 				      const struct nand_page_io_req *req)
+ {
++	ktime_t t0 = ktime_get();
++	int r = __spinand_read_from_cache_op(spinand, req);
++
++	cache_read_ns += ktime_to_ns(ktime_sub(ktime_get(), t0));
++	cache_reads++;
++	return r;
++}
++
++static int __spinand_read_from_cache_op(struct spinand_device *spinand,
++					const struct nand_page_io_req *req)
++{
+ 	struct nand_device *nand = spinand_to_nand(spinand);
+ 	struct mtd_info *mtd = spinand_to_mtd(spinand);
+ 	struct spi_mem_dirmap_desc *rdesc;
+@@ -532,16 +560,48 @@
+ 	return spi_mem_exec_op(spinand->spimem, &op);
+ }
+ 
++/*
++ * Status polling between a command and the chip's ready bit: by default the core sleeps between polls (5 us asked,
++ * a context switch or two in practice); with busy_poll set it re-reads the status register back to back. A page
++ * read waits tens of microseconds for the chip, so on a slow single-core host the sleeps are a visible share of
++ * each page.
++ */
++static bool busy_poll = true;
++module_param(busy_poll, bool, 0644);
++MODULE_PARM_DESC(busy_poll, "poll the status register without sleeping (default on)");
++
+ static int spinand_wait(struct spinand_device *spinand,
+ 			unsigned long initial_delay_us,
+ 			unsigned long poll_delay_us,
+ 			u8 *s)
+ {
++	ktime_t t0 = ktime_get();
++	int r = __spinand_wait(spinand, initial_delay_us, poll_delay_us, s);
++
++	if (initial_delay_us == SPINAND_READ_INITIAL_DELAY_US) {
++		unsigned long dt = ktime_to_ns(ktime_sub(ktime_get(), t0));
++
++		page_wait_ns += dt;
++		page_waits++;
++		if (dt > page_wait_max_ns)
++			page_wait_max_ns = dt;
++	}
++	return r;
++}
++
++static int __spinand_wait(struct spinand_device *spinand,
++			  unsigned long initial_delay_us,
++			  unsigned long poll_delay_us,
++			  u8 *s)
++{
+ 	struct spi_mem_op op = SPINAND_GET_FEATURE_OP(REG_STATUS,
+ 						      spinand->scratchbuf);
+ 	u8 status;
+ 	int ret;
+ 
++	if (READ_ONCE(busy_poll))
++		poll_delay_us = 0;
++
+ 	ret = spi_mem_poll_status(spinand->spimem, &op, STATUS_BUSY, 0,
+ 				  initial_delay_us,
+ 				  poll_delay_us,

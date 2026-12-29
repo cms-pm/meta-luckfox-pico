@@ -13,15 +13,17 @@ built from these same recipes by the downstream project this layer was split fro
 | Piece | Recipe | Notes |
 |---|---|---|
 | Machine `luckfox-pico-max` | `conf/machine/luckfox-pico-max.conf` | Cortex-A7 hard float, Thumb-2, console on UART2 through the FIQ debugger (`ttyFIQ0`, 115200) |
-| Kernel 6.12 | `linux-rockchip-rv1106` | `rockchip-linux/kernel` develop-6.12, pinned; `rv1106_defconfig` plus this layer's fragments; our own board device tree on Rockchip's `rv1106.dtsi` |
+| Kernel 6.12 | `linux-rockchip-rv1106` | `rockchip-linux/kernel` develop-6.12, pinned; `rv1106_defconfig` plus this layer's fragments (full preemption, high-resolution timers, io_uring, USB serial); our own board device tree on Rockchip's `rv1106.dtsi`; two SPI NAND speed patches (0003, 0004) |
 | NPU driver | in the kernel tree (rknpu 0.9.8) | a module, `kernel-module-rknpu`, loaded at boot; two patches (32-bit ARM build, a dma-buf reference fix) |
 | Bootloader | `u-boot-rockchip-rv1106` | vendor U-Boot (`next-dev`), SPL, OP-TEE (the PSCI provider), DDR blob from `rkbin-rv1106`; boots `/boot/zImage` from the `rootfs` partition |
 | NPU runtime | `rknn-runtime` | `librknnmrt` 2.5.0, the glibc armhf build, fetched from `airockchip/rknn-toolkit2` at the v2.5.0 tag |
 | NPU golden test | `rknn-smoketest` | Rockchip's mobilenet_v1 demo model classifies a dog and a cat; `rknn-smoketest-run` prints PASS or FAIL |
 | Mic capture test | `luckfox-mic-check` | 3 s from the header I2S mic; `luckfox-mic-check-run` prints the level and PASS or FAIL |
 | Keyword spotting | `kws-detector` | live keyword spotting on the header mic, the model on the NPU (Speech Commands keywords); a systemd service with events on the journal and a local socket |
+| SPI NAND | in the kernel and board device tree | the on-board Winbond W25N02KV (256 MiB) on the FSPI controller at 100 MHz quad; MTD partitions from the device tree (a read-only 4 MiB boot area, a 64 MiB test partition, the rest free); UBI and UBIFS |
+| USB host serial | in the kernel | CDC ACM and the common USB-serial bridges (FTDI, Silicon Labs CP210x, WCH CH34x, Prolific PL2303) for host mode on the Type-C port |
 | Crypto engine | `rk-cryptodev-rules` | Rockchip's `/dev/crypto` (the only route to the engine's algorithms), narrowed to root |
-| Test image | `luckfox-pico-image-minimal` | core-image-minimal plus the above and dropbear |
+| Test image | `luckfox-pico-image-minimal` | core-image-minimal plus the above and dropbear; io_uring for root only |
 
 ## Build
 
@@ -75,12 +77,26 @@ board.
 | Hardware RNG | validated | FIPS 140-2 on 10 MB: 1 block in 4,194 failed (within normal) |
 | Thermal | validated | trip points 75/85 °C passive, 115 °C critical; about 47 °C idle |
 | CPU frequency | validated, capped | `vdd_arm` is a fixed 900 mV regulator; the points above 1296 MHz are removed |
-| Test image boots and passes `rknn-smoketest-run` and `luckfox-mic-check-run` | validated | 2026-12-27, one board: boots to login with no failed units; dog and cat classified (top1 156 and 283); 3 s mic capture |
+| Test image boots and passes `rknn-smoketest-run` and `luckfox-mic-check-run` | validated | 2026-12-27 and again 2026-12-28 for this release, one board: boots to login with no failed units; dog and cat classified (cat top1 283); 3 s mic capture; `kernel.io_uring_disabled = 1` (root only) |
 | UART, PWM, SARADC, GPIO on the header; I2C (HTU21D); SPI TFT (ILI9341) | built | drivers in the kernel; board tests pending |
-| SPI NAND (MTD/UBI) | built | storage tests pending; booting from NAND not supported yet |
-| USB device mode (ECM, ACM) and host mode | built | not tested (no host or USB device at the bench) |
+| SPI NAND (MTD/UBI) | validated | Winbond W25N02KV, 256 MiB, at 100 MHz quad: reads 21 MB/s, writes 4.3 MB/s; 64 MiB written and read back equal; UBIFS survives a reboot and two power cuts (one while writing). Booting from NAND isn't supported yet |
+| USB device mode (ECM, ACM) and host mode | built | host mode has the USB serial drivers (CDC ACM, FTDI, CP210x, CH34x, PL2303); not tested on a board yet |
 | Video encoder (MPP), RGA | not supported | RGA's 6.12 module needs an unexported mm symbol on 32-bit ARM, so it's off |
 | Camera (MIPI CSI, ISP) | excluded | not tested and off in the kernel |
+
+## Kernel patches
+
+Applied by `linux-rockchip-rv1106` on top of the pinned develop-6.12 commit, in `recipes-kernel/linux/files/`:
+
+| Patch | What it does | Upstream |
+|---|---|---|
+| 0001 rknpu: build for 32-bit ARM | lets Rockchip's rknpu 0.9.8 build for the RV1106's Cortex-A7 | not applicable (rknpu is arm64-first) |
+| 0002 rknpu: keep a reference to the dma-bufs it allocates | fixes a use-after-free and kernel panic when a buffer fd is closed before the driver frees the buffer | submitted, [rockchip-linux/kernel#403](https://github.com/rockchip-linux/kernel/pull/403) |
+| 0003 mtd: spinand: busy-wait status polling | polls the SPI NAND's busy bit without sleeping (`spinand.busy_poll`, on by default) and adds page-timing counters as module parameters | pending |
+| 0004 spi: rockchip-sfc: spin on the DMA completion | waits for the controller's DMA by spinning, not sleeping (`spi_rockchip_sfc.dma_spin`, on by default), 2 s timeout kept | pending |
+
+Patches 0003 and 0004 together take SPI NAND reads from 13.6 to 21 MB/s on this board. Both are runtime switches
+(`/sys/module/spinand/parameters/busy_poll`, `/sys/module/spi_rockchip_sfc/parameters/dma_spin`).
 
 ## Why it's built like this
 
@@ -109,6 +125,24 @@ Each of these cost at least one failed boot:
     `RKNPU_MEM_DESTROY` (or exiting with the buffer fd above the device fd, the usual layout) frees it under the
     driver and panics the kernel. Patch 0002 fixes it; it's submitted to Rockchip as
     [rockchip-linux/kernel#403](https://github.com/rockchip-linux/kernel/pull/403).
+14. The SPI NAND's ID is read before the controller's sampling is tuned, and the vendor device tree leaves the flash
+    pins floating, so tuning fails and the controller drops to a slow clock. The board device tree claims the pins
+    with pull-ups (`fspi_pins_pu`); with them tuning passes and the controller runs at 100 MHz.
+15. `rv1106_defconfig` has no high-resolution timers, so every `usleep_range()` in the SPI NAND core waits for the next
+    100 Hz tick, and the flash read at 202 kB/s. They're on here. `MTD_OF_PARTS` is on too, so the partitions come
+    from the device tree.
+16. At 100 MHz the flash moves a page in about 40 us, and sleeping costs as much as the transfer. Patch 0003 polls the
+    chip's busy bit without sleeping (`spinand.busy_poll`), and patch 0004 spins on the controller's DMA completion
+    (`spi_rockchip_sfc.dma_spin`). Together they take reads from 13.6 to 21 MB/s. Both are on by default and can be
+    switched off at run time under `/sys/module/*/parameters/`. The chip's sequential read mode would be faster still,
+    but it bypasses the on-die ECC, so it isn't used.
+
+## Changes
+
+- **2026-12-28:** full kernel preemption and high-resolution timers; io_uring (root only in the test image); USB serial
+  drivers for host mode; SPI NAND validated (pin pull-ups, 100 MHz quad, the device tree's partitions, patches 0003 and
+  0004 for 21 MB/s reads); `ROCKCHIP_DEBUG`; kws-detector locks its memory (`mlockall`).
+- **2026-12-27:** first publication.
 
 ## Licences
 

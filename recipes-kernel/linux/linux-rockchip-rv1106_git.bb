@@ -17,7 +17,9 @@ SRC_URI = "git://github.com/rockchip-linux/kernel.git;protocol=https;branch=deve
            file://rv1106-board-io.cfg \
            file://rv1106-systemd.cfg \
            file://0001-rknpu-build-for-32-bit-arm.patch \
-           file://0002-rknpu-keep-a-reference-to-buffers-it-allocates.patch"
+           file://0002-rknpu-keep-a-reference-to-buffers-it-allocates.patch \
+           file://0003-spinand-optional-busy-wait-status-polling.patch \
+           file://0004-spi-rockchip-sfc-spin-on-dma-completion.patch"
 # Pinned 2026-12-17 (rockchip-linux/kernel develop-6.12); moved only on purpose, with the board checks re-run.
 SRCREV = "470f9dccbdc42e7b8a824d0a5c5640a10e9457d2"
 PV = "6.12+git"

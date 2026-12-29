@@ -9,3 +9,11 @@ IMAGE_FEATURES += "ssh-server-dropbear"
 IMAGE_INSTALL:append = " kernel-module-rknpu rknn-runtime rknn-smoketest luckfox-mic-check kws-detector alsa-utils-aplay \
                          u-boot-rockchip-rv1106-env rk-cryptodev-rules"
 COMPATIBLE_MACHINE = "rv1106"
+
+# The kernel has io_uring on (rv1106-platform.cfg); in this image only root may use it (kernel.io_uring_disabled = 1:
+# unprivileged processes get EPERM). 0 allows everyone, 2 nobody.
+ROOTFS_POSTPROCESS_COMMAND += "luckfox_io_uring_root_only"
+luckfox_io_uring_root_only() {
+    install -d ${IMAGE_ROOTFS}${sysconfdir}/sysctl.d
+    echo "kernel.io_uring_disabled = 1" > ${IMAGE_ROOTFS}${sysconfdir}/sysctl.d/50-io-uring.conf
+}

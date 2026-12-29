@@ -225,15 +225,37 @@
 };
 
 /* The on-board 256 MB SPI NAND, as Luckfox's board file wires it. The first 4 MB (the boot area: idblock and loaders,
- * if a factory image is still there) is read-only to Linux; the rest is one free partition. */
+ * if a factory image is still there) is read-only to Linux; the rest is one free partition. The FSPI pins (GPIO4_A2..A4,
+ * A6, B0, B1) are muxed here: Luckfox's board file leaves that to the loader, which only does it when booting from NAND,
+ * so from the TF card the flash read back an ID of all zeros ("unknown raw ID 0000000000", probe -95). */
+&pinctrl {
+	fspi {
+		/* rv1106-pinctrl.dtsi's fspi_pins with pull-ups on the four data lines (the clock as there). The SFC's
+		 * high-speed tuning reads the ID as 9Fh with no dummy byte, so its first byte is the SPI NAND's undriven
+		 * dummy cycle; floating, it read differently at 75 MHz than at 50 MHz and tuning failed ({0,0,511}). */
+		fspi_pins_pu: fspi-pins-pu {
+			rockchip,pins =
+				<4 RK_PB1 2 &pcfg_pull_up_drv_level_2>,
+				<4 RK_PA4 2 &pcfg_pull_up>,
+				<4 RK_PA3 2 &pcfg_pull_up>,
+				<4 RK_PA2 2 &pcfg_pull_up>,
+				<4 RK_PA6 2 &pcfg_pull_up>;
+		};
+	};
+};
+
 &sfc {
+	pinctrl-names = "default";
+	pinctrl-0 = <&fspi_pins_pu &fspi_cs0>;
 	status = "okay";
 	flash@0 {
 		compatible = "spi-nand";
 		reg = <0>;
-		spi-max-frequency = <75000000>;
+		/* 100 MHz (the W25N02KV is rated to 104 MHz; build 43 tuned at 74 MHz with a wide window, {0,80,200}). */
+		spi-max-frequency = <100000000>;
 		spi-rx-bus-width = <4>;
-		spi-tx-bus-width = <1>;
+		/* Quad transmit (build 50): the 1-4-4 read and quad program load; IO2/IO3 already carry the x4 reads. */
+		spi-tx-bus-width = <4>;
 		partitions {
 			compatible = "fixed-partitions";
 			#address-cells = <1>;

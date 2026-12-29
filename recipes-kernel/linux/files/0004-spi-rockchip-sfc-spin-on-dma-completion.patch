@@ -1,0 +1,56 @@
+From: Chris Slothouber <chris@praqsys.net>
+Subject: [PATCH] spi: rockchip-sfc: optionally spin on the DMA completion
+
+A page read on the RV1106's SPI NAND spends 67 us in the cache read, of
+which 41 us is the bus transfer at 100 MHz quad; most of the rest is the
+sleep on the DMA completion and the wake-up (one Cortex-A7). With dma_spin
+(a runtime parameter, on by default) the caller spins on the completion
+instead; the interrupt handler completes it as before, the 2 s timeout is
+kept, and the wait stays preemptible.
+
+Upstream-Status: Pending [measured on one board; upstream would want it per transfer size or a polled mode]
+Signed-off-by: Chris Slothouber <chris@praqsys.net>
+---
+--- a/drivers/spi/spi-rockchip-sfc.c
++++ b/drivers/spi/spi-rockchip-sfc.c
+@@ -633,6 +633,31 @@
+ 		return rockchip_sfc_read_fifo(sfc, op->data.buf.in, len);
+ }
+ 
++/*
++ * Waiting for the DMA of one page (2 KiB, ~41 us at 100 MHz quad): sleeping on the completion costs a context switch
++ * each way on the RV1106's single Cortex-A7, ~26 us of a 67 us page read. With dma_spin the caller spins on the
++ * completion instead (still preemptible; the interrupt handler completes it as before). Same 2 s timeout.
++ */
++static bool dma_spin = true;
++module_param(dma_spin, bool, 0644);
++MODULE_PARM_DESC(dma_spin, "spin on the DMA completion instead of sleeping (default on)");
++
++static bool rockchip_sfc_wait_dma(struct rockchip_sfc *sfc)
++{
++	unsigned long end;
++
++	if (!READ_ONCE(dma_spin))
++		return wait_for_completion_timeout(&sfc->cp, msecs_to_jiffies(2000));
++
++	end = jiffies + msecs_to_jiffies(2000);
++	while (!try_wait_for_completion(&sfc->cp)) {
++		if (time_after(jiffies, end))
++			return try_wait_for_completion(&sfc->cp);
++		cpu_relax();
++	}
++	return true;
++}
++
+ static int rockchip_sfc_xfer_data_dma(struct rockchip_sfc *sfc,
+ 				      const struct spi_mem_op *op, u32 len)
+ {
+@@ -654,7 +679,7 @@
+ 	start_time = ktime_get();
+ #endif
+ 	ret = rockchip_sfc_fifo_transfer_dma(sfc, sfc->dma_buffer, len);
+-	if (!wait_for_completion_timeout(&sfc->cp, msecs_to_jiffies(2000))) {
++	if (!rockchip_sfc_wait_dma(sfc)) {
+ 		dev_err(sfc->dev, "DMA wait for transfer finish timeout\n");
+ 		ret = -ETIMEDOUT;
+ 	}

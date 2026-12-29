@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -412,6 +413,11 @@ int main(int argc, char **argv)
     sigaction(SIGINT, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
     setvbuf(stdout, NULL, _IOLBF, 0);
+    // Lock the detector's memory (the model, the tables, the static buffers and the stack) so that a page fault, or
+    // the kernel moving one of its pages, never stalls a window. Best effort: without CAP_IPC_LOCK or a large enough
+    // RLIMIT_MEMLOCK it still runs, and says so.
+    if (mlockall(MCL_CURRENT | MCL_FUTURE) < 0)
+        fprintf(stderr, "kws-detector: mlockall: %s (running unlocked)\n", strerror(errno));
     fprintf(stderr, "kws-detector: backend %s, hop %d ms, smooth %d, p_on %.2f, hold %.0f ms\n", backend, hop_ms, smooth, p_on, hold_ms);
 
     const int hop = hop_ms * SR / 1000;
