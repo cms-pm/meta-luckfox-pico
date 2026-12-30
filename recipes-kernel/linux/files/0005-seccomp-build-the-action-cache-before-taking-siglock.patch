@@ -1,0 +1,117 @@
+From: Chris Slothouber <chris@praqsys.net>
+Subject: [PATCH] seccomp: build the action cache before taking siglock
+
+seccomp_attach_filter() runs under current->sighand->siglock with
+interrupts off, and it calls seccomp_cache_prepare(), which emulates the
+new filter once for every syscall number to fill the action cache: about
+460 runs on 32-bit ARM. With a systemd-sized filter (some 400 syscalls
+listed) that held interrupts off for about a millisecond on a single
+Cortex-A7, at every sshd login and every sandboxed service start; a
+SCHED_FIFO timer fired that much late.
+
+Build the cache before siglock instead, against the task's current
+filter, holding a reference to that filter. Under siglock,
+seccomp_attach_filter() builds it again only if a TSYNC from another
+thread replaced the filter in between, which the reference makes a safe
+pointer comparison. The extra reference is dropped on every exit path.
+
+Upstream-Status: Pending [measured on one board; to be offered upstream]
+Signed-off-by: Chris Slothouber <chris@praqsys.net>
+---
+--- a/kernel/seccomp.c
++++ b/kernel/seccomp.c
+@@ -911,7 +911,8 @@
+  *   - in NEW_LISTENER mode: the fd of the new listener
+  */
+ static long seccomp_attach_filter(unsigned int flags,
+-				  struct seccomp_filter *filter)
++				  struct seccomp_filter *filter,
++				  struct seccomp_filter *cache_base)
+ {
+ 	unsigned long total_insns;
+ 	struct seccomp_filter *walker;
+@@ -951,7 +952,13 @@
+ 	 * task reference.
+ 	 */
+ 	filter->prev = current->seccomp.filter;
+-	seccomp_cache_prepare(filter);
++	/*
++	 * The action cache was built before siglock was taken, against
++	 * cache_base (seccomp_cache_build()). Build it again here only if a
++	 * TSYNC from another thread replaced the filter in between.
++	 */
++	if (filter->prev != cache_base)
++		seccomp_cache_prepare(filter);
+ 	current->seccomp.filter = filter;
+ 	atomic_inc(&current->seccomp.filter_count);
+ 
+@@ -967,6 +974,33 @@
+ 	refcount_inc(&filter->refs);
+ }
+ 
++/*
++ * seccomp_cache_build - build a new filter's action cache outside siglock
++ * @filter: the prepared filter, not yet attached
++ *
++ * seccomp_cache_prepare() emulates the filter once per syscall number (about
++ * 460 on 32-bit ARM), which took about a millisecond on a Cortex-A7 with
++ * interrupts off when it ran under siglock. Build it here instead, against
++ * the task's current filter, and keep a reference to that filter so that
++ * seccomp_attach_filter() can tell, by comparing pointers, whether it is
++ * still the one in place. Returns that filter (or NULL); the caller drops
++ * the reference with __put_seccomp_filter().
++ */
++static struct seccomp_filter *seccomp_cache_build(struct seccomp_filter *filter)
++{
++	struct seccomp_filter *base;
++
++	spin_lock_irq(&current->sighand->siglock);
++	base = current->seccomp.filter;
++	if (base)
++		__get_seccomp_filter(base);
++	spin_unlock_irq(&current->sighand->siglock);
++
++	filter->prev = base;
++	seccomp_cache_prepare(filter);
++	return base;
++}
++
+ /* get_seccomp_filter - increments the reference count of the filter on @tsk */
+ void get_seccomp_filter(struct task_struct *tsk)
+ {
+@@ -1949,6 +1983,7 @@
+ {
+ 	const unsigned long seccomp_mode = SECCOMP_MODE_FILTER;
+ 	struct seccomp_filter *prepared = NULL;
++	struct seccomp_filter *cache_base;
+ 	long ret = -EINVAL;
+ 	int listener = -1;
+ 	struct file *listener_f = NULL;
+@@ -1982,6 +2017,9 @@
+ 	if (IS_ERR(prepared))
+ 		return PTR_ERR(prepared);
+ 
++	/* Its action cache too: building it under siglock held interrupts off. */
++	cache_base = seccomp_cache_build(prepared);
++
+ 	if (flags & SECCOMP_FILTER_FLAG_NEW_LISTENER) {
+ 		listener = get_unused_fd_flags(O_CLOEXEC);
+ 		if (listener < 0) {
+@@ -2015,7 +2053,7 @@
+ 		goto out;
+ 	}
+ 
+-	ret = seccomp_attach_filter(flags, prepared);
++	ret = seccomp_attach_filter(flags, prepared, cache_base);
+ 	if (ret)
+ 		goto out;
+ 	/* Do not free the successfully attached filter. */
+@@ -2040,6 +2078,8 @@
+ 	}
+ out_free:
+ 	seccomp_filter_free(prepared);
++	if (cache_base)
++		__put_seccomp_filter(cache_base);
+ 	return ret;
+ }
+ #else

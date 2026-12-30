@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * The Luckfox Pico Pro Max with the stock board's console: Rockchip's FIQ debugger on UART2 (ttyFIQ0), in IRQ mode.
+ * Built when LUCKFOX_FIQ_DEBUGGER = "1" (conf/machine/luckfox-pico-max.conf). Anyone at the console can enter its
+ * debugger mode, and its writes busy-wait on the UART with interrupts off, so it is off by default.
+ */
+#include "rv1106g-luckfox-pico-pro-max.dts"
+
+&uart2 {
+	status = "disabled";
+};
+
+&fiq_debugger {
+	rockchip,irq-mode-enable = <1>;
+	status = "okay";
+};

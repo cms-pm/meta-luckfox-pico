@@ -88,9 +88,14 @@
 	/delete-node/ opp-1608000000;
 };
 
-/* The console is the FIQ debugger on UART2 (0xff4c0000), as on the stock board. */
+/* The console is UART2 (0xff4c0000, mux m1: GPIO1_B2 TX, GPIO1_B3 RX, header pins 1 and 2) on the standard 8250
+ * driver (ttyS2). The stock board's FIQ debugger on the same port is rv1106g-luckfox-pico-pro-max-fiq.dts
+ * (LUCKFOX_FIQ_DEBUGGER = "1"). */
 &fiq_debugger {
-	rockchip,irq-mode-enable = <1>;
+	status = "disabled";
+};
+
+&uart2 {
 	status = "okay";
 };
 
@@ -149,8 +154,15 @@
 &usbdrd {
 	status = "okay";
 };
+/* USB host on the Type-C port by default. The board has no Type-C CC controller and the PHY's ID pin isn't wired to the
+ * connector, so with the stock extcon an OTG adapter is never seen and the controller stays in device mode. A role
+ * switch instead: the port starts as a host. dwc3 doesn't open its role switch to userspace (no role file under
+ * /sys/class/usb_role); to change it at run time, for example to device for a USB gadget, write host or device to
+ * /sys/kernel/debug/usb/ffb00000.usb/mode (debugfs, root; development builds, LUCKFOX_KERNEL_DEBUG). With a device on
+ * an OTG adapter in the Type-C port, power the board from the header's 5 V (VBUS) pin. */
 &usbdrd_dwc3 {
-	extcon = <&u2phy>;
+	usb-role-switch;
+	role-switch-default-mode = "host";
 	status = "okay";
 };
 
@@ -251,10 +263,10 @@
 	flash@0 {
 		compatible = "spi-nand";
 		reg = <0>;
-		/* 100 MHz (the W25N02KV is rated to 104 MHz; build 43 tuned at 74 MHz with a wide window, {0,80,200}). */
+		/* 100 MHz (the W25N02KV is rated to 104 MHz; tuning at 74 MHz had found a wide window, {0,80,200}). */
 		spi-max-frequency = <100000000>;
 		spi-rx-bus-width = <4>;
-		/* Quad transmit (build 50): the 1-4-4 read and quad program load; IO2/IO3 already carry the x4 reads. */
+		/* Quad transmit: the 1-4-4 read and quad program load; IO2/IO3 already carry the x4 reads. */
 		spi-tx-bus-width = <4>;
 		partitions {
 			compatible = "fixed-partitions";

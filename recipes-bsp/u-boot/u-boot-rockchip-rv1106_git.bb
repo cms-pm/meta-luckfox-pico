@@ -7,6 +7,7 @@ LIC_FILES_CHKSUM = "file://Licenses/gpl-2.0.txt;md5=b234ee4d69f5fce4486a80fdaf4a
 
 SRC_URI = "git://github.com/rockchip-linux/u-boot.git;protocol=https;branch=next-dev \
            file://rv1106-board.cfg \
+           file://rv1106-release.cfg \
            file://0001-evb-rv1106-take-the-boot-command-from-board-bootcmd.h.patch"
 # Pinned 2026-12-17 (rockchip-linux/u-boot next-dev); moved only on purpose.
 SRCREV = "1c535d65b8509f388d09e49fb6961f49fda35a1d"
@@ -23,8 +24,9 @@ B = "${S}"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
 # U-Boot config fragments merged over rv1106_defconfig; a layer above adds its own with SRC_URI:append and
-# RV1106_UBOOT_FRAGMENTS:append. Every line must survive olddefconfig.
-RV1106_UBOOT_FRAGMENTS = "rv1106-board.cfg"
+# RV1106_UBOOT_FRAGMENTS:append. Every line must survive olddefconfig. rv1106-release.cfg unless
+# LUCKFOX_UBOOT_INTERRUPT is 1 (conf/machine/luckfox-pico-max.conf).
+RV1106_UBOOT_FRAGMENTS = "rv1106-board.cfg ${@'' if d.getVar('LUCKFOX_UBOOT_INTERRUPT') == '1' else 'rv1106-release.cfg'}"
 
 # The boot command (2017.09 takes it from a header, not Kconfig). The default boots the luckfox-pico-sd.wks.in layout:
 # the kernel and the device tree from /boot on the root partition (GPT label "rootfs", partition 5) of the TF card,
@@ -33,7 +35,7 @@ RV1106_UBOOT_FRAGMENTS = "rv1106-board.cfg"
 # RKTRUST/RV1106TOS.ini). No double quotes: it becomes a C string.
 RV1106_ROOT_PART_NUM ?= "5"
 RV1106_BOOTARGS ?= "root=PARTLABEL=rootfs rootwait=30 rw rootfstype=ext4 panic=10 coherent_pool=0 rk_dma_heap_cma=48M \
-earlycon=uart8250,mmio32,0xff4c0000 console=ttyFIQ0"
+earlycon=uart8250,mmio32,0xff4c0000 console=${LUCKFOX_CONSOLE_TTY}${@'' if d.getVar('LUCKFOX_FIQ_DEBUGGER') == '1' else ',115200n8'}"
 RV1106_UBOOT_BOOTCMD_MARKER ?= "luckfox-pico: nothing could boot"
 RV1106_UBOOT_BOOTCMD ?= "setenv fdt_addr_r 0x01f00000; setenv kernel_addr_r 0x02000000; \
 if mmc dev 1 && load mmc 1:${RV1106_ROOT_PART_NUM} ${kernel_addr_r} /boot/zImage && \
@@ -59,11 +61,15 @@ do_configure() {
     ${S}/scripts/kconfig/merge_config.sh -m -O ${S} ${S}/.config $frags
     oe_runmake -C ${S} olddefconfig
     # As the kernel recipe: olddefconfig silently drops what this tree doesn't have (it dropped USE_BOOTCOMMAND once).
+    # Each option is checked at its last setting: a later fragment (a layer above) may override an earlier one.
+    eff=$(awk '/^CONFIG_[A-Za-z0-9_]*=/ {k=$0; sub(/=.*/, "", k); v[k]=$0; if (!(k in o)) {o[k]=n++}}
+               /^# CONFIG_[A-Za-z0-9_]* is not set$/ {k=$2; v[k]="off " k; if (!(k in o)) {o[k]=n++}}
+               END {for (k in v) print v[k]}' $frags)
     lost=""
-    for l in $(grep -hE '^CONFIG_' $frags); do
+    for l in $(printf '%s\n' "$eff" | grep -E '^CONFIG_'); do
         grep -qx "$l" ${S}/.config || lost="$lost $l"
     done
-    for o in $(sed -n 's/^# \(CONFIG_[A-Za-z0-9_]*\) is not set$/\1/p' $frags); do
+    for o in $(printf '%s\n' "$eff" | sed -n 's/^off //p'); do
         grep -q "^$o=" ${S}/.config && lost="$lost $o(on)"
     done
     [ -z "$lost" ] || bbfatal "U-Boot fragment options lost by olddefconfig:$lost"

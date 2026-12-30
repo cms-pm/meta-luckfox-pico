@@ -15,6 +15,13 @@ PV = "1.16+git"
 inherit deploy
 COMPATIBLE_MACHINE = "rv1106"
 INHIBIT_DEFAULT_DEPS = "1"
+# The DDR init blob's console: empty keeps Rockchip's (UART2, mux m1, 115200, the stock board). "ID IOMUX BAUD", for
+# example "4 1 115200" for UART4 m1, rewrites it with rkbin's own ddrbin_tool.py. SPL and U-Boot follow the blob: it
+# muxes the pins and passes the port on (the serial ATAG), so set U-Boot's CONFIG_DEBUG_UART_BASE to match, and the
+# kernel's console. The version text is kept, so the result is the same on every build.
+RV1106_DDRBIN_UART ??= ""
+inherit python3native
+DEPENDS = "${@'python3-native' if d.getVar('RV1106_DDRBIN_UART') else ''}"
 PACKAGES = ""
 
 do_configure[noexec] = "1"
@@ -25,6 +32,20 @@ do_deploy() {
     install -d ${DEPLOYDIR}/rkbin
     # RKTRUST: make.sh packs uboot.img with RKTRUST/RV1106TOS.ini (OP-TEE), beside RKBOOT's loader ini.
     cp -a ${S}/bin ${S}/RKBOOT ${S}/RKTRUST ${S}/tools ${S}/LICENSE ${DEPLOYDIR}/rkbin/
+    if [ -n "${RV1106_DDRBIN_UART}" ]; then
+        set -- ${RV1106_DDRBIN_UART}
+        [ $# -eq 3 ] || bbfatal "RV1106_DDRBIN_UART wants ID IOMUX BAUD, got '${RV1106_DDRBIN_UART}'"
+        # The DDR blob the SD loader packs (make.sh: RKBOOT/RV1106MINIALL.ini, FlashData).
+        ddr=${DEPLOYDIR}/rkbin/$(sed -n 's/^FlashData=//p' ${S}/RKBOOT/RV1106MINIALL.ini | tr -d '\r')
+        [ -f "$ddr" ] || bbfatal "no DDR blob $ddr"
+        sed -e "s/^uart id=$/uart id=$1/" -e "s/^uart iomux=$/uart iomux=$2/" -e "s/^uart baudrate=$/uart baudrate=$3/" \
+            ${S}/tools/ddrbin_param.txt > ${WORKDIR}/ddrbin_param.txt
+        ${PYTHON} ${S}/tools/ddrbin_tool.py rv1106 ${WORKDIR}/ddrbin_param.txt "$ddr" --ver_edit=" "
+        ${PYTHON} ${S}/tools/ddrbin_tool.py rv1106 -g ${WORKDIR}/ddrbin_gen.txt "$ddr"
+        grep -qx "uart id=$1" ${WORKDIR}/ddrbin_gen.txt && grep -qx "uart iomux=$2" ${WORKDIR}/ddrbin_gen.txt || \
+            bbfatal "the DDR blob's console did not change to UART$1 m$2"
+    fi
 }
+do_deploy[vardeps] += "RV1106_DDRBIN_UART"
 addtask deploy after do_install before do_build
 do_install[noexec] = "1"

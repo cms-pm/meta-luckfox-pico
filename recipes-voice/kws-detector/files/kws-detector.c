@@ -1,7 +1,8 @@
 // kws-detector: live keyword spotting for the Luckfox Pico Pro Max's header microphone. SPDX-License-Identifier: MIT
 //
-// Audio in: raw S32_LE stereo at 16 kHz on stdin (arecord -t raw; the I2S mic is channel 0, 24 bits left-aligned), or a
-// WAV file (--wav, S16/S32, mono/stereo, 16 kHz). Channel 0 -> 80 Hz 2nd-order Butterworth high-pass -> a 1 s window
+// Audio in: the capture device itself (--alsa DEVICE, built with ALSA=1: S32_LE stereo at 16 kHz, the I2S mic on
+// channel 0, 24 bits left-aligned; overruns are counted and logged), raw S32_LE stereo at 16 kHz on stdin (arecord
+// -t raw), or a WAV file (--wav, S16/S32, mono/stereo, 16 kHz). Channel 0 -> 80 Hz 2nd-order Butterworth high-pass -> a 1 s window
 // every --hop ms, rounded to 16 bits as the model's training clips were -> log-mel 49 x 40 (window.f32, melfb.f32: the
 // training front end's own tables) -> the model (backend "rknn": the NPU via librknnmrt; backend "ref": the same
 // network in float C, for machines without the NPU) -> softmax, mean over the last --smooth windows -> an event when
@@ -9,9 +10,12 @@
 // Events: one line on stdout (the journal under systemd) and one JSON line to every client of --socket (and --events
 // file, for tests). The rule and its defaults were chosen by simulating it on a recorded scripted reading.
 //
-// Usage: kws-detector --frontend DIR --backend rknn|ref --model FILE [--wav FILE | (stdin)] [--socket PATH]
+// Usage: kws-detector --frontend DIR --backend rknn|ref --model FILE [--alsa DEV | --wav FILE | (stdin)] [--socket PATH]
 //                     [--events FILE] [--hop MS] [--smooth N] [--p-on P] [--hold MS] [--stats]
 #define _GNU_SOURCE   // accept4
+#ifdef HAVE_ALSA
+#include <alsa/asoundlib.h>
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <getopt.h>
@@ -257,7 +261,48 @@ static int npu_run(npu *p, const float *feat, float *logits)
 #endif
 
 // ---------------------------------------------------------------- audio sources
-typedef struct { FILE *f; int ch, bits; long left; } source;   // left: frames left in a WAV data chunk, -1 = stream
+typedef struct {
+    FILE *f;
+    int ch, bits;
+    long left;      // frames left in a WAV data chunk, -1 = stream
+#ifdef HAVE_ALSA
+    snd_pcm_t *pcm; // the capture device (--alsa), or NULL
+    long xruns;     // capture overruns: audio the detector didn't read in time
+#endif
+} source;
+
+#ifdef HAVE_ALSA
+// The capture device, as arecord opened it before (S32_LE, 2 channels, 16 kHz) with a 100 ms buffer: one process (the
+// detector, memory locked), no pipe between capture and detection.
+static int alsa_open(source *s, const char *dev)
+{
+    int e = snd_pcm_open(&s->pcm, dev, SND_PCM_STREAM_CAPTURE, 0);
+    if (e < 0 || (e = snd_pcm_set_params(s->pcm, SND_PCM_FORMAT_S32_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, SR, 0,
+                                         100000)) < 0) {
+        fprintf(stderr, "kws-detector: %s: %s\n", dev, snd_strerror(e));
+        return -1;
+    }
+    s->ch = 2; s->bits = 32; s->left = -1;
+    return 0;
+}
+
+// Up to want frames into buf; 0 when a stop signal interrupts the read or the device is gone.
+static long alsa_read(source *s, uint8_t *buf, long want)
+{
+    for (;;) {
+        snd_pcm_sframes_t r = snd_pcm_readi(s->pcm, buf, want);
+        if (r > 0) return r;
+        if (r == -EINTR || stop_flag) return 0;
+        if (r == -EPIPE) {   // overrun: count it, say so (the first, then every 100th), carry on
+            if (s->xruns++ % 100 == 0) fprintf(stderr, "kws-detector: capture overrun (%ld so far)\n", s->xruns);
+        }
+        if (snd_pcm_recover(s->pcm, (int)r, 1) < 0) {
+            fprintf(stderr, "kws-detector: capture failed: %s\n", snd_strerror((int)r));
+            return 0;
+        }
+    }
+}
+#endif
 
 static int wav_open(source *s, const char *path)
 {
@@ -293,8 +338,18 @@ static long src_read(source *s, float *out, long n)
         if (want > (long)(sizeof buf / fb)) want = sizeof buf / fb;
         if (s->left >= 0 && want > s->left) want = s->left;
         if (want <= 0) break;
-        size_t r = fread(buf, fb, want, s->f);
-        if (r == 0) { clearerr(s->f); break; }   // EOF, or a stop signal interrupted the read
+        size_t r;
+#ifdef HAVE_ALSA
+        if (s->pcm) {
+            long a = alsa_read(s, buf, want);
+            if (a <= 0) break;
+            r = (size_t)a;
+        } else
+#endif
+        {
+            r = fread(buf, fb, want, s->f);
+            if (r == 0) { clearerr(s->f); break; }   // EOF, or a stop signal interrupted the read
+        }
         for (size_t i = 0; i < r; i++) {
             const uint8_t *p = buf + i * fb;
             out[got + i] = s->bits == 32 ? (float)((int32_t)(p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24) >> 8) / 8388608.0f
@@ -317,7 +372,7 @@ static int sock_open(const char *path)
     unlink(path);
     listen_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (listen_fd < 0 || bind(listen_fd, (struct sockaddr *)&a, sizeof a) < 0 || listen(listen_fd, 4) < 0) return -1;
-    chmod(path, 0666);
+    chmod(path, 0660);   // the detector's group: add a client's user to it
     return 0;
 }
 
@@ -333,7 +388,11 @@ static void sock_accept(void)
 static void sock_send(const char *line)
 {
     for (int i = 0; i < nclients;) {
-        if (send(clients[i], line, strlen(line), MSG_NOSIGNAL) < 0 && errno != EAGAIN) {
+        size_t len = strlen(line);
+        ssize_t n = send(clients[i], line, len, MSG_NOSIGNAL);
+        // A client that can't take the whole line now (n short, or EAGAIN) would see a broken JSON line next time:
+        // drop it, like one that has gone away.
+        if (n != (ssize_t)len) {
             close(clients[i]);
             clients[i] = clients[--nclients];
         } else i++;
@@ -345,13 +404,13 @@ static void on_signal(int s) { (void)s; stop_flag = 1; }
 
 int main(int argc, char **argv)
 {
-    const char *frontend = NULL, *backend = "ref", *model = NULL, *wav = NULL, *sockp = NULL, *evp = NULL;
+    const char *frontend = NULL, *backend = "ref", *model = NULL, *wav = NULL, *sockp = NULL, *evp = NULL, *alsa = NULL;
     int hop_ms = 125, smooth = 6, stats = 0;
     double p_on = 0.5, hold_ms = 1000;
     static const struct option opts[] = {
         {"frontend", 1, 0, 'f'}, {"backend", 1, 0, 'b'}, {"model", 1, 0, 'm'}, {"wav", 1, 0, 'w'}, {"socket", 1, 0, 's'},
         {"events", 1, 0, 'e'}, {"hop", 1, 0, 'H'}, {"smooth", 1, 0, 'M'}, {"p-on", 1, 0, 'p'}, {"hold", 1, 0, 'h'},
-        {"stats", 0, 0, 'S'}, {0, 0, 0, 0}};
+        {"stats", 0, 0, 'S'}, {"alsa", 1, 0, 'a'}, {0, 0, 0, 0}};
     for (int o; (o = getopt_long(argc, argv, "", opts, NULL)) != -1;) {
         switch (o) {
         case 'f': frontend = optarg; break;
@@ -365,12 +424,13 @@ int main(int argc, char **argv)
         case 'p': p_on = atof(optarg); break;
         case 'h': hold_ms = atof(optarg); break;
         case 'S': stats = 1; break;
+        case 'a': alsa = optarg; break;
         default: return 2;
         }
     }
     if (!frontend || !model || hop_ms < 10 || hop_ms > 1000 || smooth < 1 || smooth > MAXSMOOTH) {
         fprintf(stderr, "usage: kws-detector --frontend DIR --backend rknn|ref --model FILE [--wav FILE] [--socket PATH] "
-                        "[--events FILE] [--hop MS] [--smooth N] [--p-on P] [--hold MS] [--stats]\n");
+                        "[--events FILE] [--hop MS] [--smooth N] [--p-on P] [--hold MS] [--stats] [--alsa DEV]\n");
         return 2;
     }
     char path[512];
@@ -403,6 +463,14 @@ int main(int argc, char **argv)
 
     source src = {.f = stdin, .ch = 2, .bits = 32, .left = -1};
     if (wav && wav_open(&src, wav) < 0) { fprintf(stderr, "kws-detector: cannot read %s (16 kHz, 16/32-bit WAV)\n", wav); return 1; }
+    if (alsa) {
+#ifdef HAVE_ALSA
+        if (wav || alsa_open(&src, alsa) < 0) return 1;
+#else
+        fprintf(stderr, "kws-detector: built without ALSA (--alsa)\n");
+        return 1;
+#endif
+    }
     if (sockp && sock_open(sockp) < 0) { fprintf(stderr, "kws-detector: cannot listen on %s: %s\n", sockp, strerror(errno)); return 1; }
     FILE *evf = evp ? fopen(evp, "w") : NULL;
     // No SA_RESTART: a stop signal must interrupt the blocking read on the capture pipe, or the loop never sees
@@ -485,9 +553,16 @@ int main(int argc, char **argv)
     if (stats || wav || stop_flag)
         fprintf(stderr, "kws-detector: %.1f s of audio, %ld windows, %ld events; mean features %.3f ms, mean model %.3f ms\n",
                 (double)total / SR, windows, events, windows ? t_feat / windows : 0, windows ? t_model / windows : 0);
+#ifdef HAVE_ALSA
+    if (src.pcm) {
+        fprintf(stderr, "kws-detector: %ld capture overruns\n", src.xruns);
+        snd_pcm_close(src.pcm);
+    }
+#endif
     if (sockp) unlink(sockp);
 #ifdef HAVE_RKNN
     if (use_npu) npu_free(&np);
 #endif
-    return 0;
+    // A live source that ended without a stop signal is a fault (the device went away): say so in the exit status.
+    return (alsa && !stop_flag) ? 1 : 0;
 }

@@ -1,0 +1,8 @@
+# The development build of the test image: kas build kas/luckfox-pico-max.yml:kas/dev.yml
+# Every LUCKFOX_* development setting on (conf/machine/luckfox-pico-max.conf; README, "Development and release builds").
+header:
+  version: 14
+
+local_conf_header:
+  luckfox-pico-dev: |
+    LUCKFOX_DEV = "1"

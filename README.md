@@ -1,5 +1,23 @@
 # meta-luckfox-pico
 
+<p align="center">
+  <a href="COPYING.MIT"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/Yocto-wrynose-1F6FB4?style=flat-square" alt="Yocto: wrynose">
+  <img src="https://img.shields.io/badge/build-kas-555555?style=flat-square" alt="Build: kas">
+</p>
+<p align="center">
+  <img src="https://img.shields.io/badge/SoC-Rockchip%20RV1106G3-E2231A?style=flat-square" alt="SoC: Rockchip RV1106G3">
+  <img src="https://img.shields.io/badge/CPU-Cortex--A7-0091BD?style=flat-square&logo=arm&logoColor=white" alt="CPU: Arm Cortex-A7">
+  <img src="https://img.shields.io/badge/board-Luckfox%20Pico%20Pro%20Max-2E7D32?style=flat-square" alt="Board: Luckfox Pico Pro Max">
+</p>
+<p align="center">
+  <img src="https://img.shields.io/badge/Linux-6.12-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux 6.12">
+  <img src="https://img.shields.io/badge/U--Boot-2017.09-0B4F79?style=flat-square" alt="U-Boot 2017.09">
+  <img src="https://img.shields.io/badge/OP--TEE-v1.14-6A1B9A?style=flat-square" alt="OP-TEE v1.14">
+  <img src="https://img.shields.io/badge/NPU-RKNN%202.5.0-7C3AED?style=flat-square" alt="NPU: RKNN 2.5.0">
+  <img src="https://img.shields.io/badge/init-systemd-30D475?style=flat-square&logo=systemd&logoColor=white" alt="init: systemd">
+</p>
+
 A Yocto Project board support layer for the Luckfox Pico Pro Max (Rockchip RV1106G3), on Rockchip's own
 `develop-6.12` kernel, Rockchip's vendor U-Boot 2017.09 and the RKNN 2.5.0 NPU runtime. The Pico Mini (RV1103) is
 planned as a second machine.
@@ -12,7 +30,7 @@ built from these same recipes by the downstream project this layer was split fro
 
 | Piece | Recipe | Notes |
 |---|---|---|
-| Machine `luckfox-pico-max` | `conf/machine/luckfox-pico-max.conf` | Cortex-A7 hard float, Thumb-2, console on UART2 through the FIQ debugger (`ttyFIQ0`, 115200) |
+| Machine `luckfox-pico-max` | `conf/machine/luckfox-pico-max.conf` | Cortex-A7 hard float, Thumb-2, console on UART2 (`ttyS2`, 115200; Rockchip's FIQ debugger, `ttyFIQ0`, with `LUCKFOX_FIQ_DEBUGGER`) |
 | Kernel 6.12 | `linux-rockchip-rv1106` | `rockchip-linux/kernel` develop-6.12, pinned; `rv1106_defconfig` plus this layer's fragments (full preemption, high-resolution timers, io_uring, USB serial); our own board device tree on Rockchip's `rv1106.dtsi`; two SPI NAND speed patches (0003, 0004) |
 | NPU driver | in the kernel tree (rknpu 0.9.8) | a module, `kernel-module-rknpu`, loaded at boot; two patches (32-bit ARM build, a dma-buf reference fix) |
 | Bootloader | `u-boot-rockchip-rv1106` | vendor U-Boot (`next-dev`), SPL, OP-TEE (the PSCI provider), DDR blob from `rkbin-rv1106`; boots `/boot/zImage` from the `rootfs` partition |
@@ -21,7 +39,7 @@ built from these same recipes by the downstream project this layer was split fro
 | Mic capture test | `luckfox-mic-check` | 3 s from the header I2S mic; `luckfox-mic-check-run` prints the level and PASS or FAIL |
 | Keyword spotting | `kws-detector` | live keyword spotting on the header mic, the model on the NPU (Speech Commands keywords); a systemd service with events on the journal and a local socket |
 | SPI NAND | in the kernel and board device tree | the on-board Winbond W25N02KV (256 MiB) on the FSPI controller at 100 MHz quad; MTD partitions from the device tree (a read-only 4 MiB boot area, a 64 MiB test partition, the rest free); UBI and UBIFS |
-| USB host serial | in the kernel | CDC ACM and the common USB-serial bridges (FTDI, Silicon Labs CP210x, WCH CH34x, Prolific PL2303) for host mode on the Type-C port |
+| USB host | device tree, kernel | the Type-C port starts as a host (a role switch: the board has no CC controller and no ID pin on the connector); CDC ACM and the common USB-serial bridges (FTDI, Silicon Labs CP210x, WCH CH34x, Prolific PL2303) |
 | Crypto engine | `rk-cryptodev-rules` | Rockchip's `/dev/crypto` (the only route to the engine's algorithms), narrowed to root |
 | Test image | `luckfox-pico-image-minimal` | core-image-minimal plus the above and dropbear; io_uring for root only |
 
@@ -40,6 +58,31 @@ Write `build/tmp/deploy/images/luckfox-pico-max/luckfox-pico-image-minimal-luckf
 (`bmaptool copy` or `dd`). The card's layout is `files/wic/luckfox-pico-sd.wks.in`: the idblock at sector 64, U-Boot at
 1088, a redundant U-Boot environment, and the root filesystem as partition 5. The board used for validation boots from
 the TF card; a board whose SPI NAND holds a bootable image may need it erased or bypassed first (not yet tested here).
+
+## Development and release builds
+
+The layer builds for release unless asked otherwise. Its development settings are variables in
+`conf/machine/luckfox-pico-max.conf`, each defaulting to the release side:
+
+| Variable | Release (`0`, default) | Development (`1`) |
+|---|---|---|
+| `LUCKFOX_DEV` | sets the defaults of `LUCKFOX_UBOOT_INTERRUPT` and `LUCKFOX_KERNEL_DEBUG` | |
+| `LUCKFOX_UBOOT_INTERRUPT` | U-Boot boots at once and never reads the console (`CONFIG_BOOTDELAY=-2`) | waits a second for a key, so the console reaches the U-Boot prompt |
+| `LUCKFOX_FIQ_DEBUGGER` | the console is the standard 8250 driver on UART2 (`ttyS2`) | Rockchip's FIQ debugger on the same pins (`ttyFIQ0`), as on the stock board. Not set by `LUCKFOX_DEV`: its debugger mode is open to anyone at the console, and its writes busy-wait on the UART with interrupts off (tens of milliseconds of latency under console traffic) |
+| `LUCKFOX_KERNEL_DEBUG` | debugfs can't be mounted or read, SysRq's kernel default 0 (see below), `/dev/mem` limited to device memory (`rv1106-release.cfg`) | debugfs, SysRq and `/dev/mem` as the base config has them |
+
+For a development build of the test image: `kas build kas/luckfox-pico-max.yml:kas/dev.yml`, or `LUCKFOX_DEV = "1"` in
+`local.conf`. A distro that has its own notion of development and release builds sets these from it. Notes:
+
+- SysRq's kernel default only lasts until userspace sets it: systemd's `50-default.conf` sets `kernel.sysrq = 16`
+  (sync only) at boot, in both builds. A product that wants it off sets `kernel.sysrq = 0` in its own sysctl.d.
+- U-Boot's `bootdelay` lives in its environment on the card: a card that has saved an environment keeps its old value
+  until the environment is reset (`env default -a; env save`, or a new card).
+- `LUCKFOX_FIQ_DEBUGGER` stays off in development builds too; set it on its own (`LUCKFOX_FIQ_DEBUGGER = "1"`) for
+  the stock board's console. It picks the device tree (`rv1106g-luckfox-pico-pro-max-fiq.dtb`), the kernel's console
+  driver and the console name together.
+- The bench login (`root`, no password) is the kas file's, not one of these settings; drop it for any board off your
+  bench.
 
 ## Console and first boot
 
@@ -77,10 +120,12 @@ board.
 | Hardware RNG | validated | FIPS 140-2 on 10 MB: 1 block in 4,194 failed (within normal) |
 | Thermal | validated | trip points 75/85 °C passive, 115 °C critical; about 47 °C idle |
 | CPU frequency | validated, capped | `vdd_arm` is a fixed 900 mV regulator; the points above 1296 MHz are removed |
-| Test image boots and passes `rknn-smoketest-run` and `luckfox-mic-check-run` | validated | 2026-12-27 and again 2026-12-28 for this release, one board: boots to login with no failed units; dog and cat classified (cat top1 283); 3 s mic capture; `kernel.io_uring_disabled = 1` (root only) |
+| Test image boots and passes `rknn-smoketest-run` and `luckfox-mic-check-run` | validated | 2026-12-27, 2026-12-28, and 2026-12-30 for this release, one board: boots to login with no failed units; dog and cat classified (cat top1 283); 3 s mic capture; `kernel.io_uring_disabled = 1` (root only) |
 | UART, PWM, SARADC, GPIO on the header; I2C (HTU21D); SPI TFT (ILI9341) | built | drivers in the kernel; board tests pending |
 | SPI NAND (MTD/UBI) | validated | Winbond W25N02KV, 256 MiB, at 100 MHz quad: reads 21 MB/s, writes 4.3 MB/s; 64 MiB written and read back equal; UBIFS survives a reboot and two power cuts (one while writing). Booting from NAND isn't supported yet |
-| USB device mode (ECM, ACM) and host mode | built | host mode has the USB serial drivers (CDC ACM, FTDI, CP210x, CH34x, PL2303); not tested on a board yet |
+| USB host mode | validated | 2026-12-30: host by default on the Type-C port (an OTG adapter, the board powered from the header's 5 V); a full-speed CDC ACM device enumerated at boot, `cdc_acm` bound, `/dev/ttyACM0`. The other USB serial drivers (FTDI, CP210x, CH34x, PL2303) are built, not tested |
+| Console (8250, `ttyS2`) and the release settings | validated | 2026-12-30, the test image's defaults: the console on `ttyS2` from early boot, no FIQ debugger; U-Boot boots without offering to stop; debugfs can't be mounted |
+| USB device mode (ECM, ACM) | built | switched at run time through debugfs (`/sys/kernel/debug/usb/ffb00000.usb/mode`, development builds); not tested on a board |
 | Video encoder (MPP), RGA | not supported | RGA's 6.12 module needs an unexported mm symbol on 32-bit ARM, so it's off |
 | Camera (MIPI CSI, ISP) | excluded | not tested and off in the kernel |
 
@@ -92,8 +137,9 @@ Applied by `linux-rockchip-rv1106` on top of the pinned develop-6.12 commit, in 
 |---|---|---|
 | 0001 rknpu: build for 32-bit ARM | lets Rockchip's rknpu 0.9.8 build for the RV1106's Cortex-A7 | not applicable (rknpu is arm64-first) |
 | 0002 rknpu: keep a reference to the dma-bufs it allocates | fixes a use-after-free and kernel panic when a buffer fd is closed before the driver frees the buffer | submitted, [rockchip-linux/kernel#403](https://github.com/rockchip-linux/kernel/pull/403) |
-| 0003 mtd: spinand: busy-wait status polling | polls the SPI NAND's busy bit without sleeping (`spinand.busy_poll`, on by default) and adds page-timing counters as module parameters | pending |
-| 0004 spi: rockchip-sfc: spin on the DMA completion | waits for the controller's DMA by spinning, not sleeping (`spi_rockchip_sfc.dma_spin`, on by default), 2 s timeout kept | pending |
+| 0003 mtd: spinand: busy-wait status polling | polls the SPI NAND's busy bit without sleeping (`spinand.busy_poll`, on by default); page-timing counters as module parameters, off unless `spinand.page_timing` is set | pending |
+| 0004 spi: rockchip-sfc: spin on the DMA completion | waits for the controller's DMA by spinning, not sleeping (`spi_rockchip_sfc.dma_spin`, on by default), 2 s timeout kept. The spin runs at the reader's priority, so a real-time reader of the NAND keeps the CPU for the whole transfer | pending |
+| 0005 seccomp: build the action cache before taking siglock | installing a seccomp filter (every sshd login, every sandboxed systemd service start) held interrupts off for about 1 ms on this CPU; the cache is now built before the lock | pending |
 
 Patches 0003 and 0004 together take SPI NAND reads from 13.6 to 21 MB/s on this board. Both are runtime switches
 (`/sys/module/spinand/parameters/busy_poll`, `/sys/module/spi_rockchip_sfc/parameters/dma_spin`).
@@ -105,7 +151,8 @@ Each of these cost at least one failed boot:
 1. `kernel.bbclass` ignores `KBUILD_DEFCONFIG`, so the recipe copies `rv1106_defconfig` itself. Without it the build
    falls back to `multi_v7_defconfig`, which lacks `CPU_RV1106`, and every clocked device defers forever.
 2. On 6.12, `rv1106_defconfig`'s `FIQ_DEBUGGER_FIQ_GLUE` hangs the kernel silently right after "Switching to
-   timer-based delay loop". It's off here, and the FIQ debugger runs in IRQ mode.
+   timer-based delay loop". It's off here, and the FIQ debugger, when `LUCKFOX_FIQ_DEBUGGER` turns it on, runs in IRQ
+   mode. By default the console is the standard 8250 driver instead.
 3. `rv1106_defconfig` has the 8250 console off, so `earlycon=` prints nothing. It's on here, along with a larger log
    buffer.
 4. The kernel's first PSCI call oopses without OP-TEE, so SPL must load BL32 (Rockchip's `rv1106-optee.config`).
@@ -139,9 +186,18 @@ Each of these cost at least one failed boot:
 
 ## Changes
 
+- **Unreleased:** release builds by default (`LUCKFOX_DEV`, `LUCKFOX_UBOOT_INTERRUPT`, `LUCKFOX_KERNEL_DEBUG`: U-Boot's
+  autoboot can no longer be stopped at the console, and debugfs is closed, unless a build asks for development;
+  `kas/dev.yml`); the console is `ttyS2` on the standard 8250 driver, with Rockchip's FIQ debugger (`ttyFIQ0`) behind
+  `LUCKFOX_FIQ_DEBUGGER`; USB host mode by default on the Type-C port (a role switch in the device tree: an OTG
+  adapter was never seen with the stock extcon); `rknpu-rules` (`/dev/rknpu` for the `npu` group); kws-detector
+  captures from ALSA itself (`--alsa`), runs as its own user (`kws`: `audio`, `npu`), keeps its event socket to its
+  group and exits if its audio source is lost; rkbin's `RV1106_DDRBIN_UART` (the DDR blob's console port); U-Boot's
+  fragment check reads each option's last setting; patch 0005 (seccomp filters installed without holding interrupts off); patch 0003's page timing
+  off by default (`spinand.page_timing`); `ROCKCHIP_DEBUG` off (it never registered on this board).
 - **2026-12-28:** full kernel preemption and high-resolution timers; io_uring (root only in the test image); USB serial
   drivers for host mode; SPI NAND validated (pin pull-ups, 100 MHz quad, the device tree's partitions, patches 0003 and
-  0004 for 21 MB/s reads); `ROCKCHIP_DEBUG`; kws-detector locks its memory (`mlockall`).
+  0004 for 21 MB/s reads); kws-detector locks its memory (`mlockall`).
 - **2026-12-27:** first publication.
 
 ## Licences

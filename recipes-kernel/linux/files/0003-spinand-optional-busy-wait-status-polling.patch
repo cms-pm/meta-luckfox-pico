@@ -6,10 +6,11 @@ spi_mem_poll_status() to sleep 5 us between status reads. On the RV1106
 (one Cortex-A7) with the Rockchip SFC each sleep is a context switch or two,
 a visible share of a ~125 us page read. busy_poll (a runtime parameter, on
 by default) re-reads the status register back to back instead: 15.5 to
-16.4 MB/s at 100 MHz on the board (build 46); 0 turns it off.
+16.4 MB/s at 100 MHz on the board; 0 turns it off.
 
-For measurement, the time spent waiting for page loads and reading the
-cache is summed in page_wait_ns/page_waits (and page_wait_max_ns) and
+For measurement, with page_timing set (off by default: it costs two clock
+reads a page), the time spent waiting for page loads and reading the cache
+is summed in page_wait_ns/page_waits (and page_wait_max_ns) and
 cache_read_ns/cache_reads (module parameters; write 0 to reset).
 
 Upstream-Status: Pending [measurement aids; a real change would be a per-controller or per-chip polling choice]
@@ -25,14 +26,18 @@ Signed-off-by: Chris Slothouber <chris@praqsys.net>
  #include <linux/kernel.h>
  #include <linux/module.h>
  #include <linux/mtd/bbt_store.h>
-@@ -375,9 +376,36 @@
+@@ -375,9 +376,44 @@
  	return spi_mem_exec_op(spinand->spimem, &op);
  }
  
 +/*
 + * Where a page read's time goes, for measurement: the wait for the chip to load a page into its cache (the waits
 + * that start with the read delay), and the read of the cache over the bus. Totals in ns and counts; write 0 to reset.
++ * Off unless page_timing is set (two clock reads a page otherwise).
 + */
++static bool page_timing;
++module_param(page_timing, bool, 0644);
++MODULE_PARM_DESC(page_timing, "count page load and cache read times (default off)");
 +static int __spinand_wait(struct spinand_device *spinand, unsigned long initial_delay_us,
 +			  unsigned long poll_delay_us, u8 *s);
 +static unsigned long page_wait_ns, page_wait_max_ns, page_waits, cache_read_ns, cache_reads;
@@ -48,9 +53,13 @@ Signed-off-by: Chris Slothouber <chris@praqsys.net>
  static int spinand_read_from_cache_op(struct spinand_device *spinand,
  				      const struct nand_page_io_req *req)
  {
-+	ktime_t t0 = ktime_get();
-+	int r = __spinand_read_from_cache_op(spinand, req);
++	ktime_t t0;
++	int r;
 +
++	if (!READ_ONCE(page_timing))
++		return __spinand_read_from_cache_op(spinand, req);
++	t0 = ktime_get();
++	r = __spinand_read_from_cache_op(spinand, req);
 +	cache_read_ns += ktime_to_ns(ktime_sub(ktime_get(), t0));
 +	cache_reads++;
 +	return r;
@@ -62,7 +71,7 @@ Signed-off-by: Chris Slothouber <chris@praqsys.net>
  	struct nand_device *nand = spinand_to_nand(spinand);
  	struct mtd_info *mtd = spinand_to_mtd(spinand);
  	struct spi_mem_dirmap_desc *rdesc;
-@@ -532,16 +560,48 @@
+@@ -532,16 +568,52 @@
  	return spi_mem_exec_op(spinand->spimem, &op);
  }
  
@@ -81,9 +90,13 @@ Signed-off-by: Chris Slothouber <chris@praqsys.net>
  			unsigned long poll_delay_us,
  			u8 *s)
  {
-+	ktime_t t0 = ktime_get();
-+	int r = __spinand_wait(spinand, initial_delay_us, poll_delay_us, s);
++	ktime_t t0;
++	int r;
 +
++	if (!READ_ONCE(page_timing))
++		return __spinand_wait(spinand, initial_delay_us, poll_delay_us, s);
++	t0 = ktime_get();
++	r = __spinand_wait(spinand, initial_delay_us, poll_delay_us, s);
 +	if (initial_delay_us == SPINAND_READ_INITIAL_DELAY_US) {
 +		unsigned long dt = ktime_to_ns(ktime_sub(ktime_get(), t0));
 +

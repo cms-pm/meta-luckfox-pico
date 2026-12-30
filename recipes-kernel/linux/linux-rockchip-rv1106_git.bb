@@ -7,19 +7,27 @@ LIC_FILES_CHKSUM = "file://COPYING;md5=6bc538ed5bd9a7fc9398086aedcd7e46"
 
 # Config fragments, merged in this order over rv1106_defconfig + rv1106-evb.config. A layer above adds its own with
 # SRC_URI:append and RV1106_KERNEL_FRAGMENTS:append; every CONFIG_ line in every fragment must survive olddefconfig.
+# rv1106-release.cfg unless LUCKFOX_KERNEL_DEBUG is 1 (conf/machine/luckfox-pico-max.conf).
 RV1106_KERNEL_FRAGMENTS = "rv1106-platform.cfg rv1106-board.cfg rv1106-board-io.cfg \
-                           ${@bb.utils.contains('DISTRO_FEATURES', 'systemd', 'rv1106-systemd.cfg', '', d)}"
+                           ${@bb.utils.contains('DISTRO_FEATURES', 'systemd', 'rv1106-systemd.cfg', '', d)} \
+                           ${@'' if d.getVar('LUCKFOX_KERNEL_DEBUG') == '1' else 'rv1106-release.cfg'} \
+                           ${@'rv1106-fiq-debugger.cfg' if d.getVar('LUCKFOX_FIQ_DEBUGGER') == '1' else 'rv1106-console-8250.cfg'}"
 
 SRC_URI = "git://github.com/rockchip-linux/kernel.git;protocol=https;branch=develop-6.12 \
            file://rv1106g-luckfox-pico-pro-max.dts \
+           file://rv1106g-luckfox-pico-pro-max-fiq.dts \
+           file://rv1106-fiq-debugger.cfg \
+           file://rv1106-console-8250.cfg \
            file://rv1106-platform.cfg \
            file://rv1106-board.cfg \
            file://rv1106-board-io.cfg \
            file://rv1106-systemd.cfg \
+           file://rv1106-release.cfg \
            file://0001-rknpu-build-for-32-bit-arm.patch \
            file://0002-rknpu-keep-a-reference-to-buffers-it-allocates.patch \
            file://0003-spinand-optional-busy-wait-status-polling.patch \
-           file://0004-spi-rockchip-sfc-spin-on-dma-completion.patch"
+           file://0004-spi-rockchip-sfc-spin-on-dma-completion.patch \
+           file://0005-seccomp-build-the-action-cache-before-taking-siglock.patch"
 # Pinned 2026-12-17 (rockchip-linux/kernel develop-6.12); moved only on purpose, with the board checks re-run.
 SRCREV = "470f9dccbdc42e7b8a824d0a5c5640a10e9457d2"
 PV = "6.12+git"
@@ -38,7 +46,7 @@ KERNEL_MODULE_AUTOLOAD += "rknpu"
 # Board device trees (file names without .dts, from SRC_URI) put beside rv1106.dtsi and into its Makefile. A layer
 # above adds its own board file (one that includes this layer's, say) with SRC_URI:append, RV1106_BOARD_DTS:append and
 # KERNEL_DEVICETREE:append.
-RV1106_BOARD_DTS = "rv1106g-luckfox-pico-pro-max"
+RV1106_BOARD_DTS = "rv1106g-luckfox-pico-pro-max rv1106g-luckfox-pico-pro-max-fiq"
 
 # The board file goes in beside Rockchip's rv1106.dtsi, and into the DTS Makefile. And the base config: plain
 # kernel.bbclass ignores KBUILD_DEFCONFIG (only kernel-yocto.bbclass reads it) and falls back to multi_v7_defconfig,

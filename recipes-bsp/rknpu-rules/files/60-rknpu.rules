@@ -1,0 +1,3 @@
+# The NPU (rknpu) for the npu group, 0660: the driver leaves /dev/rknpu root only (0600), so an NPU user other than
+# root needs it, and nobody else may use it.
+KERNEL=="rknpu", SUBSYSTEM=="misc", GROUP="npu", MODE="0660"
